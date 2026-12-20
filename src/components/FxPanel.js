@@ -41,17 +41,23 @@ export default function FxPanel({ state, send, target, onTarget, onClose }) {
   const ref = isAll ? loopers[0] : looper;
   const section = looper && target.s != null ? looper.sections[target.s] : null;
 
+  // REAPER: "Generale" is the master FX of the bridge, on top of the tracks
+  const master = isAll && !!state?.gfx;
   // what the panel is showing: the rig, one instrument, or one section of it
-  const src = section || ref;
+  const src = master ? state.gfx : section || ref;
   const fx = src
     ? { fil: src.fil || 0, lo: src.lo ?? 1, mid: src.mid ?? 1, hi: src.hi ?? 1 }
     : { fil: 0, lo: 1, mid: 1, hi: 1 };
   const sendFilter = (v) =>
-    section
+    master
+      ? push(0, CMD.GFX_FILTER, filterArg(v))
+      : section
       ? push(target.id, CMD.FILTER_SEC, filterSecArg(target.s, v))
       : push(target.id, CMD.FILTER, filterArg(v));
   const sendEq = (band, g) =>
-    section
+    master
+      ? push(0, CMD.GFX_EQ, eqArg(band, g))
+      : section
       ? push(target.id, CMD.EQ_SEC, eqSecArg(target.s, band, g))
       : push(target.id, CMD.EQ, eqArg(band, g));
   const reset = () => send(target.id, CMD.FX_RESET, section ? 1 + target.s : isAll ? 9 : 0);
@@ -170,7 +176,9 @@ export default function FxPanel({ state, send, target, onTarget, onClose }) {
             Azzera {section ? `sezione ${target.s + 1}` : isAll ? 'tutto' : looper?.name}
           </button>
           <span className="muted">
-            {isAll
+            {master
+              ? 'Si somma agli effetti di ogni strumento'
+              : isAll
               ? 'Agisce su tutti gli strumenti insieme'
               : section
               ? 'Agisce solo su questa sezione'

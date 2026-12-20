@@ -56,8 +56,15 @@ export const CMD = {
   MACHINE_RUN: 233,     // arg = machineArg(id, 1 start / 0 stop on the next bar, 2 start / 3 stop now)
   MACHINE_PATTERN: 234, // arg = machineArg(id, pattern)
   MACHINE_SYNC: 235,    // arg = machine id: Stop + Start on a bar line
+  MACHINE_BANK: 239,    // REAPER: arg = machineArg(id, bank) (PASSO-16 "Banca": 0 = Interna), at the end of its loop
   TEMPO: 236,           // arg = bpm * 100, through the MIDI mapping of Ableton
   CTL_SET: 237,
+  GFX_FILTER: 260,      // REAPER bridge: master filter ("Generale" of the FX mixer), arg = filterArg(-1..1)
+  GFX_EQ: 261,          // master EQ, arg = eqArg(band, 0..2)
+  GFX_RESET: 262,       // master FX back to open
+  VOL: 263,             // REAPER bridge: track volume, target = looper id (0 = master), arg = gain * 10000
+  VOL_DRUM: 264,        // volume of a drum machine track, target = its index (1..), arg = gain * 10000
+  TRACK_MUTE: 265,      // mute of an instrument track, target = looper id, arg 0 / 1
   IMPROV_SET: 250,      // the Improv: read ExtState improv_* (its events from the current bar on)
   IMPROV_CLEAR: 251,    // drop the Improv
   LIC_ACTIVATE: 240,    // licence: ask the site for an activation code
@@ -129,6 +136,8 @@ export const EV = {
   SYNTH: 18,     // v = id of the synth sound
   CLEAR: 19,     // scarta: empties the section / the instrument / everything, on the bar
   MACHINE_RUN: 20, // v 1 = MIDI Start, 0 = Stop of a machine, on the bar (plug-in only)
+  GOTO: 21,        // Generale: on this bar the scaletta saved in slot v starts from its bar 1 (REAPER)
+  BANK: 22,        // a machine row: its bank v (PASSO-16 "Banca", 0 = Interna) from this bar (REAPER)
 };
 
 export const EV_INFO = {
@@ -152,6 +161,8 @@ export const EV_INFO = {
   [EV.SYNTH]: { icon: 'SYN', label: 'Suono synth', cls: 'synth' },
   [EV.CLEAR]: { icon: '✕', label: 'Scarta', cls: 'clear' },
   [EV.MACHINE_RUN]: { icon: 'S/S', label: 'Start / Stop MIDI', cls: 'drum' },
+  [EV.GOTO]: { icon: '⇥', label: 'Vai alla scaletta', cls: 'wait' },
+  [EV.BANK]: { icon: 'BNK', label: 'Banca', cls: 'drum' },
 };
 
 // stacco: position and length in eighths (pos 0 = on the 1 of the bar), drum = the
@@ -257,4 +268,16 @@ export function mergeShows(cur, other, where = 'after', fromBar = null) {
   }
   events.sort((a, b) => a.bar - b.bar || a.t - b.t);
   return { ...cur, bars: Math.min(256, bars), tempo, events };
+}
+
+// the volume faders: position 0..1, cube law, 0 dB at 0.8, +5.8 dB on top
+export const VOL_UNITY = 0.8;
+export const volGain = (p) => (p <= 0 ? 0 : Math.pow(p / VOL_UNITY, 3));
+export const volPos = (g) => (g <= 0 ? 0 : Math.min(1, VOL_UNITY * Math.cbrt(g)));
+export const gainArg = (g) => Math.round(Math.max(0, Math.min(4, g)) * 10000);
+export function dbLabel(g) {
+  if (!(g > 0.00001)) return '-∞ dB';
+  const db = 20 * Math.log10(g);
+  if (Math.abs(db) < 0.05) return '0 dB';
+  return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
 }

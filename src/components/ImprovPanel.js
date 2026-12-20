@@ -3,7 +3,7 @@ import {
   ALL_LOOPERS, CMD, EV, EV_INFO, IMPROV_BARS, MACHINE_ROW, evKey, parseImprov, serializeImprov,
 } from '../lib/protocol';
 import HoldButton from './HoldButton';
-import { EventPicker, GEN_ACTIONS, LOOP_ACTIONS, MACH_ACTIONS, SEC_ACTIONS } from './ShowParts';
+import { EventPicker, GEN_ACTIONS, LOOP_ACTIONS, MACH_ACTIONS, SEC_ACTIONS, reaperMachActions } from './ShowParts';
 
 // L'Improv: una scaletta da usare dal vivo, per ispirazione. Mostra sempre le prossime 16
 // bar da adesso (scorrono: a destra arrivano quelle nuove) di una traccia, o del Generale
@@ -39,9 +39,9 @@ export default function ImprovPanel({ state, send, client, looperId, onClose }) 
       ];
     }
     const r = [{ key: 'gen', l: 0, s: -1, label: 'Generale', color: 'var(--muted)', gen: true }];
-    if (vst) machines.forEach((m) => r.push({ key: `m:${m.id}`, l: MACHINE_ROW, s: m.id, label: m.name, color: '#f59e0b', machine: true }));
+    machines.forEach((m) => r.push({ key: `m:${m.id}`, l: MACHINE_ROW, s: m.id, label: m.name, color: '#f59e0b', machine: true }));
     return r;
-  }, [tab, looper, color, vst, machines]);
+  }, [tab, looper, color, machines]);
 
   const bars = Array.from({ length: IMPROV_BARS + 1 }, (_, i) => now + i);   // adesso, +1 ... +16
   const cellEvs = (row, bar) => events.filter((e) => e.bar === bar && e.l === row.l && e.s === row.s);
@@ -79,8 +79,8 @@ export default function ImprovPanel({ state, send, client, looperId, onClose }) 
   };
 
   const actionsFor = (row) =>
-    row.machine ? MACH_ACTIONS
-    : row.gen ? GEN_ACTIONS.filter((t) => t !== EV.WAIT && (!vst || t !== EV.SYNTH))
+    row.machine ? (vst ? MACH_ACTIONS : reaperMachActions(machines.find((m) => m.id === row.s)))
+    : row.gen ? GEN_ACTIONS.filter((t) => t !== EV.WAIT && t !== EV.GOTO && (!vst || t !== EV.SYNTH))
     : row.s >= 0 ? SEC_ACTIONS : LOOP_ACTIONS;
   // una rec dura fino al play / pausa dopo, sulla stessa sezione (come nella scaletta)
   const recLenLabel = (e) => {

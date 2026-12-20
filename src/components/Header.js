@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { ALL_LOOPERS, CMD, FADE_IN, FADE_OUT } from '../lib/protocol';
 import FadeButton, { FadeLen } from './FadeButton';
+import HoldButton from './HoldButton';
 
 const CONN_LABEL = {
   ok: 'Connesso',
@@ -23,6 +24,7 @@ export default function Header({
   fxOn,
   onShow,
   showOn,
+  onSounds,
 }) {
   const playing = state?.playing;
   const drums = state?.drums;
@@ -87,6 +89,26 @@ export default function Header({
         <span className="chip__short">Mem</span>
       </button>
 
+      {/* phone portrait: the second row is already full, these get a row of their own */}
+      <div className="header__tools">
+        <button type="button" className={`chip ${fxOn ? 'is-on' : ''}`} onClick={onFx}>
+          FX mixer
+        </button>
+        {onSounds && (
+          <button type="button" className="chip" onClick={onSounds}>
+            ♫ Suoni
+          </button>
+        )}
+        <HoldButton
+          ms={1000}
+          className="chip chip--danger"
+          disabled={!loopers.some((l) => l.sections.some((x) => x.has || x.st >= 3))}
+          onHold={() => send(ALL_LOOPERS, CMD.CLEAR_ALL)}
+        >
+          Svuota tutto
+        </HoldButton>
+      </div>
+
       <div className="header__global">
         <button type="button" className="big-btn big-btn--play" onClick={() => send(ALL_LOOPERS, CMD.PLAY_ALL)}>
           <span className="big-btn__icon">▶</span>
@@ -128,6 +150,13 @@ export default function Header({
           </button>
         )}
 
+        {onSounds && (
+          <button type="button" className="big-btn big-btn--snd" onClick={onSounds} title={state?.host === 'vst3' ? 'Macchine: accese / spente, start / stop, pattern' : 'Pattern della drum e suono del synth'}>
+            <span className="big-btn__icon">♫</span>
+            <span>Suoni</span>
+          </button>
+        )}
+
         <div className="fade-group">
           <FadeButton
             target={ALL_LOOPERS}
@@ -147,6 +176,17 @@ export default function Header({
           />
           <FadeLen bars={fadeBars} onChange={onFadeBars} />
         </div>
+
+        <HoldButton
+          ms={1000}
+          className="big-btn big-btn--clear"
+          disabled={!loopers.some((l) => l.sections.some((x) => x.has || x.st >= 3))}
+          onHold={() => send(ALL_LOOPERS, CMD.CLEAR_ALL)}
+        >
+          <span title="Tieni premuto: svuota tutte le tracce">
+            Svuota<span className="big-btn__long"> tutto</span>
+          </span>
+        </HoldButton>
       </div>
     </header>
   );

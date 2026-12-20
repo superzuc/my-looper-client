@@ -2652,3 +2652,404 @@
     height: 44px;
   }
 }
+
+/* ---------- header: Suoni, Svuota tutto ---------- */
+.big-btn--snd {
+  min-width: 0;
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+.big-btn--clear {
+  min-width: 0;
+  margin-left: auto;
+  background: transparent;
+  color: #f3a3a3;
+  border: 1px solid #5a2a2a;
+}
+.big-btn--clear:disabled {
+  opacity: 0.35;
+}
+@media (max-width: 1080px) {
+  .big-btn--snd,
+  .big-btn--clear {
+    flex: 0 0 auto;
+  }
+}
+
+/* ---------- mixer effetti ---------- */
+.sheet--fxm {
+  width: min(1200px, 100%);
+}
+.fxm {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  -webkit-overflow-scrolling: touch;
+}
+.fxm__strip {
+  flex: 1 0 104px;
+  max-width: 150px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 10px 8px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+}
+.fxm__strip--gen {
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel-2));
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  margin-right: 8px;
+}
+.fxm__strip.is-on {
+  border-color: var(--c-ovd);
+}
+.fxm__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  font-size: 14px;
+  min-width: 0;
+}
+.fxm__name span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fxm__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--track);
+}
+.fxm__val {
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.fxm__strip.is-on .fxm__val {
+  color: var(--c-ovd);
+}
+
+.fader {
+  position: relative;
+  height: clamp(200px, 46vh, 400px);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: ns-resize;
+}
+.fader__track {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  transform: translateX(-50%);
+  border-radius: 5px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.fader__mid {
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  top: 50%;
+  height: 2px;
+  background: var(--muted);
+  opacity: 0.6;
+}
+.fader__fill {
+  position: absolute;
+  left: 50%;
+  width: 10px;
+  transform: translateX(-50%);
+  border-radius: 5px;
+  background: var(--c-ovd);
+}
+.fader.is-hp .fader__fill { background: #38bdf8; }
+.fader.is-lp .fader__fill { background: var(--c-ovd); }
+.fader__thumb {
+  position: absolute;
+  left: 50%;
+  width: min(72px, 80%);
+  height: 30px;
+  transform: translate(-50%, -50%);
+  border-radius: 8px;
+  background: linear-gradient(#e6e9f0, #a9b0bf);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+}
+.fader__thumb::after {
+  content: '';
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 50%;
+  height: 2px;
+  background: #3b4150;
+}
+.fader__end {
+  position: absolute;
+  left: 0;
+  font-size: 10px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+.fader__end--top { top: 0; }
+.fader__end--bot { bottom: 0; }
+
+.fxm__kills {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+.fxm__kill {
+  height: 40px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 800;
+}
+.fxm__kill.is-kill {
+  background: var(--c-rec);
+  border-color: var(--c-rec);
+  color: #fff;
+}
+.fxm__kill.is-part {
+  border-color: var(--c-ovd);
+  color: var(--c-ovd);
+}
+.fxm__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fxm__small {
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 12px;
+}
+.fxm__small:disabled { opacity: 0.35; }
+.fxm__small.is-on { color: var(--c-ovd); border-color: var(--c-ovd); }
+
+/* ---------- drum e synth ---------- */
+.sheet--snd {
+  width: min(760px, 100%);
+}
+.snd {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.snd__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+}
+.snd__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.snd__row .chip.is-pending {
+  animation: blink 0.8s steps(2) infinite;
+}
+.snd__pats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+  gap: 6px;
+}
+.snd__row--mbank .snd__bank {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.snd__row--mbank .snd__bank.is-on {
+  background: var(--c-play);
+  border-color: var(--c-play);
+  color: #06270f;
+}
+.snd__mblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.snd__pats--m {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+.snd__pats--m .snd__pat {
+  height: 44px;
+}
+.snd__pat {
+  height: 50px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 800;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.snd__pat.is-on {
+  background: var(--c-play);
+  border-color: var(--c-play);
+  color: #06270f;
+}
+.snd__sounds {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.snd__sound {
+  min-height: 56px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-weight: 700;
+  text-align: left;
+}
+.snd__sound.is-on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+/* 1081..1366 (iPad Pro landscape): with Suoni and Svuota the row is full, the big buttons give way */
+@media (max-width: 1366px) and (min-width: 1081px) {
+  .header__global { gap: 10px; min-width: 0; }
+  .big-btn { min-width: 0; flex: 1 1 auto; padding: 0 16px; }
+  .big-btn--clear .big-btn__long { display: none; }
+  .big-btn--snd, .big-btn--clear { flex: 0 0 auto; }
+}
+
+/* ---------- third row on phone portrait: FX mixer, Suoni, Svuota tutto ---------- */
+.header__tools {
+  display: none;
+}
+@media (max-width: 760px) and (min-height: 501px) {
+  .header {
+    grid-template-areas:
+      'brand transport show grid mem'
+      'global global global global global'
+      'tools tools tools tools tools';
+  }
+  .header__tools {
+    grid-area: tools;
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 6px;
+  }
+  .header__tools .chip {
+    height: 40px;
+    padding: 0 8px;
+    font-size: 14px;
+    white-space: nowrap;
+  }
+  .header__tools .chip:disabled {
+    opacity: 0.35;
+  }
+  .header__global .big-btn--snd,
+  .header__global .big-btn--clear {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .fxm { gap: 6px; }
+  .fxm__strip { flex-basis: 88px; padding: 8px 6px; }
+  .fxm__strip--gen { margin-right: 4px; }
+  .fxm__name { font-size: 13px; }
+}
+
+/* ---------- mixer: Filtri | Volumi ---------- */
+.fxm__modes {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+  margin-right: 10px;
+}
+.fxm__modes .chip {
+  height: 44px;
+  padding: 0 16px;
+}
+.fxm__mute {
+  grid-column: 1 / -1;
+}
+.fader--vol .fader__fill {
+  background: var(--c-play);
+}
+.fader--vol.is-hot .fader__fill {
+  background: linear-gradient(to top, var(--c-play) 70%, var(--c-ovd));
+}
+.fader--vol .fader__mid {
+  height: 3px;
+  background: var(--text);
+  opacity: 0.5;
+}
+.fxm--vol .fxm__strip.is-on {
+  border-color: var(--c-play);
+}
+.fxm--vol .fxm__strip.is-on .fxm__val {
+  color: var(--c-play);
+}
+@media (max-width: 760px) {
+  .fxm__modes .chip { height: 38px; padding: 0 10px; font-size: 14px; }
+  .sheet--fxm .sheet__head { flex-wrap: wrap; gap: 8px; }
+}
+
+/* ---------- Drum e synth: one button per drum machine ---------- */
+.snd__machs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 8px;
+}
+.snd__mach {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  align-items: center;
+  text-align: left;
+  min-height: 60px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.snd__mach-dot {
+  grid-row: 1 / 3;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--c-empty);
+}
+.snd__mach b { color: var(--text); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snd__mach small { font-size: 12px; }
+.snd__mach.is-on { border-color: var(--c-play); }
+.snd__mach.is-on .snd__mach-dot { background: var(--c-play); box-shadow: 0 0 8px var(--c-play); }
+.snd__mach.is-pending { animation: blink 0.8s steps(2) infinite; }
+.snd__row--mpat { gap: 6px; }
+.snd__pat--sm { height: 44px; min-width: 50px; padding: 0 10px; font-size: 15px; }
+.snd__sub { font-size: 14px; color: var(--muted); font-weight: 700; }
+.show-pick__note { grid-column: 1 / -1; font-size: 13px; }

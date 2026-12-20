@@ -4,13 +4,15 @@ import Header from './components/Header';
 import LooperPage from './components/LooperPage';
 import MemoryPanel from './components/MemoryPanel';
 import FxPanel from './components/FxPanel';
+import FxMixer from './components/FxMixer';
+import SoundsPanel from './components/SoundsPanel';
 import ShowPanel from './components/ShowPanel';
 import ShowStrip from './components/ShowStrip';
 import GridView from './components/GridView';
 import LicenceScreen, { licenceLocked } from './components/LicenceScreen';
 import ImprovPanel from './components/ImprovPanel';
 import { isDemo, useLooper } from './hooks/useLooper';
-import { ALL_LOOPERS, PROTO, parseImprov } from './lib/protocol';
+import { PROTO, parseImprov } from './lib/protocol';
 
 const PAGE_KEY = 'mylooper.page';
 const FADE_KEY = 'mylooper.fadeBars';
@@ -77,6 +79,16 @@ function Notice({ conn, state }) {
         sbagliati.
       </div>
     );
+  // the plug-in keeps working but something is off (a folder it can't write, ports taken…)
+  if (state && !state.demo && state.problems && state.problems.length > 0)
+    return (
+      <div className="notice">
+        <strong>GL-8 funziona, ma c'è un problema.</strong>
+        {state.problems.map((p) => (
+          <div key={p}>{p}</div>
+        ))}
+      </div>
+    );
   if (state && state.loopers.length === 0)
     return (
       <div className="notice">
@@ -93,6 +105,8 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [showMem, setShowMem] = useState(false);
   const [fxTarget, setFxTarget] = useState(null);      // null = panel closed
+  const [mixerOpen, setMixerOpen] = useState(false);   // the FX mixer (header FX)
+  const [soundsOpen, setSoundsOpen] = useState(false); // drum pattern + synth sound
   const [showOpen, setShowOpen] = useState(false);
   const [improvFor, setImprovFor] = useState(null);    // looper id (0 = Generale), null = closed
   const [sel, setSel] = useState(null);                // { id, s } selected section
@@ -181,10 +195,11 @@ export default function App() {
         onToggleGrid={() => setGrid((g) => !g)}
         fadeBars={fadeBars}
         onFadeBars={changeFadeBars}
-        onFx={() => setFxTarget(sel ? { id: sel.id, s: sel.s } : { id: ALL_LOOPERS, s: null })}
-        fxOn={!!fxTarget}
+        onFx={() => setMixerOpen(true)}
+        fxOn={mixerOpen || !!fxTarget}
         onShow={() => setShowOpen(true)}
         showOn={!!(state?.show && state.show.st > 0)}
+        onSounds={state ? () => setSoundsOpen(true) : null}
       />
       <Notice conn={conn} state={state} />
       <ShowStrip show={state?.show} send={send} onOpen={() => setShowOpen(true)} />
@@ -257,6 +272,18 @@ export default function App() {
           onClose={() => setImprovFor(null)}
         />
       )}
+      {mixerOpen && (
+        <FxMixer
+          state={state}
+          send={send}
+          onDetail={(id) => {
+            setMixerOpen(false);
+            setFxTarget({ id, s: null });
+          }}
+          onClose={() => setMixerOpen(false)}
+        />
+      )}
+      {soundsOpen && <SoundsPanel state={state} send={send} onClose={() => setSoundsOpen(false)} />}
       {fxTarget && (
         <FxPanel
           state={state}

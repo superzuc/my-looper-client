@@ -7,9 +7,15 @@ import { fadeLabel } from './FadeButton';
 
 export const SEC_ACTIONS = [EV.REC, EV.CUE_REC, EV.PLAY, EV.PAUSE, EV.CLEAR, EV.STACCO, EV.FADE_IN, EV.FADE_OUT, EV.FILTER, EV.EQ_LO, EV.EQ_MID, EV.EQ_HI];
 export const LOOP_ACTIONS = [EV.PLAY_ALL, EV.STOP_ALL, EV.CLEAR, EV.STACCO, EV.FADE_IN, EV.FADE_OUT, EV.FILTER, EV.EQ_LO, EV.EQ_MID, EV.EQ_HI];
-export const GEN_ACTIONS = [EV.WAIT, EV.CLEAR, EV.STACCO, EV.DRUMS, EV.PATTERN, EV.SYNTH, EV.TEMPO, EV.FILTER, EV.EQ_LO, EV.EQ_MID, EV.EQ_HI];
+export const GEN_ACTIONS = [EV.WAIT, EV.CLEAR, EV.FADE_IN, EV.FADE_OUT, EV.STACCO, EV.DRUMS, EV.PATTERN, EV.SYNTH, EV.TEMPO, EV.FILTER, EV.EQ_LO, EV.EQ_MID, EV.EQ_HI, EV.GOTO];
 // a machine (plug-in only): its audio on / off, MIDI start / stop, pattern, stacco
 export const MACH_ACTIONS = [EV.DRUMS, EV.MACHINE_RUN, EV.PATTERN, EV.STACCO];
+// REAPER: a drum track: on / off, its pattern if it has some, its bank if it has some (PASSO-16)
+export const reaperMachActions = (m) => [
+  EV.DRUMS,
+  ...(m && m.pat ? [EV.PATTERN] : []),
+  ...(m && m.banks && m.banks.length ? [EV.BANK] : []),
+];
 export const LEADS = [
   { v: 0, label: 'Sulla stanghetta' },
   { v: 1, label: '1/8 prima' },
@@ -43,12 +49,15 @@ export const RUN_PRESETS = [
   { v: 0, label: 'Stop (MIDI)' },
 ];
 
+// on the Generale row "Scarta" empties everything: call it that
+export const evLabel = (t, gen) => (gen && t === EV.CLEAR ? 'Svuota tutto' : EV_INFO[t]?.label);
+
 export const isFx = (t) => t === EV.FILTER || (t >= EV.EQ_LO && t <= EV.EQ_HI);
 
 export function needsValue(t) {
   return t === EV.FADE_IN || t === EV.FADE_OUT || t === EV.FILTER || t === EV.TEMPO ||
     (t >= EV.EQ_LO && t <= EV.EQ_HI) || t === EV.DRUMS || t === EV.PATTERN || t === EV.STACCO || t === EV.SYNTH ||
-    t === EV.MACHINE_RUN;
+    t === EV.MACHINE_RUN || t === EV.GOTO || t === EV.BANK;
 }
 
 export function staccoLabel(v, barEighths) {
@@ -118,7 +127,15 @@ export function StaccoPicker({ barEighths, gen, onAdd }) {
   );
 }
 
-export function valueLabel(e, barEighths = 8, synthList = []) {
+export function valueLabel(e, barEighths = 8, synthList = [], showSlots = [], machines = []) {
+  if (e.t === EV.BANK) {
+    const m = machines.find((x) => x.id === e.s);
+    return (m && m.banks && m.banks[e.v]) || `banca ${e.v}`;
+  }
+  if (e.t === EV.GOTO) {
+    const sl = showSlots.find((x) => x.slot === e.v);
+    return `${e.v}${sl && sl.name ? ` · ${sl.name}` : ' (vuota)'}`;
+  }
   if (e.t === EV.FADE_IN || e.t === EV.FADE_OUT) return `${fadeLabel(e.v / 2)} bar`;
   if (e.t === EV.FILTER || (e.t >= EV.EQ_LO && e.t <= EV.EQ_HI)) {
     const { val, bars } = fxEvParts(e.v);
@@ -168,8 +185,8 @@ export function EventPicker({
           {evs.map((e) => (
             <div className="show-pick__ev" key={e.i}>
               <span className={`showev showev--${EV_INFO[e.t]?.cls}`}>{EV_INFO[e.t]?.icon}</span>
-              {EV_INFO[e.t]?.label}
-              {needsValue(e.t) && <small> · {valueLabel(e, barEighths, synthList)}</small>}
+              {evLabel(e.t, gen)}
+              {needsValue(e.t) && <small> · {valueLabel(e, barEighths, synthList, state?.show?.slots || [], machines)}</small>}
               {recLenLabel && (e.t === EV.REC || e.t === EV.CUE_REC) && <small> · {recLenLabel(e)}</small>}
               <button type="button" className="chip chip--danger" onClick={() => onRemove(e)}>
                 Togli
@@ -190,7 +207,7 @@ export function EventPicker({
                 onClick={() => (needsValue(t) ? setSub({ t }) : onAdd(t))}
               >
                 <span className={`showev showev--${EV_INFO[t].cls}`}>{EV_INFO[t].icon}</span>
-                {EV_INFO[t].label}
+                {evLabel(t, gen)}
               </button>
             ))}
           </div>
@@ -201,6 +218,29 @@ export function EventPicker({
           gen={gen}
           onAdd={(v) => onAdd(EV.STACCO, v)}
         />
+      ) : sub.t === EV.GOTO ? (
+        <div className="show-pick__grid">
+          <span className="muted show-pick__note">
+            Su questa bar parte la scaletta salvata in quella memoria, dalla sua bar 1, senza fermarsi. Quello che
+            questa scaletta ha da qui in poi non viene fatto.
+          </span>
+          {(state?.show?.slots || []).map((sl) => (
+            <button key={sl.slot} type="button" className="chip" disabled={!sl.name} onClick={() => onAdd(EV.GOTO, sl.slot)}>
+              {sl.slot} · {sl.name || 'vuota'}
+            </button>
+          ))}
+        </div>
+      ) : sub.t === EV.BANK ? (
+        <div className="show-pick__grid">
+          <span className="muted show-pick__note">
+            Da questa bar la macchina suona con la banca scelta: la carica prima e la cambia alla fine del suo giro.
+          </span>
+          {(machines.find((m) => m.id === row.s)?.banks || []).map((name, i) => (
+            <button key={name} type="button" className="chip" onClick={() => onAdd(EV.BANK, i)}>
+              {name}
+            </button>
+          ))}
+        </div>
       ) : sub.t === EV.SYNTH ? (
         <div className="show-pick__grid">
           {synthList.length === 0 && (
@@ -211,6 +251,14 @@ export function EventPicker({
           {synthList.map((x) => (
             <button key={x.id} type="button" className="chip" onClick={() => onAdd(EV.SYNTH, x.id)}>
               {x.name}
+            </button>
+          ))}
+        </div>
+      ) : sub.t === EV.PATTERN && row.machine && (machines.find((m) => m.id === row.s)?.pat || 100) <= 16 ? (
+        <div className="show-pick__grid">
+          {Array.from({ length: machines.find((m) => m.id === row.s).pat }, (_, i) => i + 1).map((n) => (
+            <button key={n} type="button" className="chip" onClick={() => onAdd(EV.PATTERN, n)}>
+              P{n}
             </button>
           ))}
         </div>

@@ -3,7 +3,7 @@ import { ALL_LOOPERS, CMD, EV, EV_INFO, MACHINE_ROW, mergeShows, parseShow, seri
 import HoldButton from './HoldButton';
 import MachinesBox from './MachinesBox';
 import {
-  EventPicker, GEN_ACTIONS, LEADS, LOOP_ACTIONS, MACH_ACTIONS, SEC_ACTIONS,
+  EventPicker, GEN_ACTIONS, LEADS, LOOP_ACTIONS, MACH_ACTIONS, SEC_ACTIONS, reaperMachActions,
 } from './ShowParts';
 
 // La scaletta: il pezzo scritto prima. Righe = strumenti e sezioni, colonne = bar.
@@ -524,7 +524,7 @@ export default function ShowPanel({ state, send, client, onClose }) {
   };
 
   const actionsFor = (row) =>
-    row.machine ? MACH_ACTIONS
+    row.machine ? (vst ? MACH_ACTIONS : reaperMachActions(machines.find((m) => m.id === row.s)))   // REAPER: a drum track
     : row.key === GEN ? GEN_ACTIONS.filter((t) => !vst || t !== EV.SYNTH)
     : row.s >= 0 ? SEC_ACTIONS : LOOP_ACTIONS;
 
@@ -761,7 +761,7 @@ export default function ShowPanel({ state, send, client, onClose }) {
                   >
                     {evs.map((e) => (
                       <span key={e.i} className={`showev showev--${EV_INFO[e.t]?.cls}`}>
-                        {e.t === EV.PATTERN ? `P${e.v}` : e.t === EV.MACHINE_RUN ? (e.v ? '▶M' : '■M')
+                        {e.t === EV.PATTERN ? `P${e.v}` : e.t === EV.GOTO ? `⇥${e.v}` : e.t === EV.BANK ? `B${e.v}` : e.t === EV.MACHINE_RUN ? (e.v ? '▶M' : '■M')
                           : e.t === EV.DRUMS && e.l === MACHINE_ROW ? (e.v ? 'ON' : 'OFF') : EV_INFO[e.t]?.icon}
                       </span>
                     ))}

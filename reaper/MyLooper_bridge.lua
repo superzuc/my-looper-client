@@ -111,8 +111,46 @@ local function push(id, code, arg)
   reaper.gmem_write(gb + 512, w + 1)   -- publish last
 end
 
+---------------------------------------------------------------- master FX
+-- "Generale" in the FX mixer and in the scaletta: a DJ filter + 3 band kill on top of the
+-- FX of every track (it does not move them). It lives in every MyLooper.jsfx (they all get
+-- the same commands: 32 with target 9, 27 with 10), so its transitions run on the beat.
+local function hasMaster(id) return reaper.gmem_read(id * 1024 + 174) == 1 end
+-- 32 = filter / EQ transition: t + 16 * (kind + 4 * (val + 256 * (dur4 + 1024 * beat4)))
+local function masterSet(kind, val)
+  for _, l in ipairs(loopers) do push(l.id, 32, 9 + 16 * (kind + 4 * math.max(0, math.min(200, val)))) end
+end
+
 local function isPlaying()
   return (reaper.GetPlayState() & 1) == 1
+end
+
+---------------------------------------------------------------- volumes
+-- The "Volumi" page of the mixer: REAPER's own track faders (the whole instrument: what
+-- you play live and its loops), the master for "Generale", and the drum machine tracks.
+local function okTrack(tr) return tr and (not reaper.ValidatePtr or reaper.ValidatePtr(tr, "MediaTrack*")) end
+local function looperTrack(id)
+  for _, l in ipairs(loopers) do if l.id == id and okTrack(l.track) then return l.track end end
+end
+local function volState()
+  local parts, dparts = {}, {}
+  for _, l in ipairs(loopers) do
+    if okTrack(l.track) then
+      parts[#parts + 1] = string.format('{"id":%d,"g":%s,"m":%d}', l.id,
+        num(reaper.GetMediaTrackInfo_Value(l.track, "D_VOL")),
+        reaper.GetMediaTrackInfo_Value(l.track, "B_MUTE") >= 0.5 and 1 or 0)
+    end
+  end
+  for i, tr in ipairs(drums.tracks) do
+    if okTrack(tr) then
+      local _, n = reaper.GetSetMediaTrackInfo_String(tr, "P_NAME", "", false)
+      dparts[#dparts + 1] = string.format('{"i":%d,"name":%s,"g":%s}', i, jsonStr(n ~= "" and n or ("Drum " .. i)),
+        num(reaper.GetMediaTrackInfo_Value(tr, "D_VOL")))
+    end
+  end
+  local m = reaper.GetMasterTrack(0)
+  return string.format('{"m":%s,"l":[%s],"d":[%s]}', num(reaper.GetMediaTrackInfo_Value(m, "D_VOL")),
+    table.concat(parts, ","), table.concat(dparts, ","))
 end
 
 ---------------------------------------------------------------- transport + tempo
@@ -195,10 +233,19 @@ local function scanDrums()
   end
   drums.tracks = list
   -- follow the real state, so muting from REAPER keeps the iPad in sync
+  -- "Drum" off = every drum track muted (each one can also be switched on its own)
   if list[1] then
-    drums.mute = reaper.GetMediaTrackInfo_Value(list[1], "B_MUTE") >= 0.5 and 1 or 0
+    local all = true
+    for _, tr in ipairs(list) do
+      if reaper.GetMediaTrackInfo_Value(tr, "B_MUTE") < 0.5 then all = false end
+    end
+    drums.mute = all and 1 or 0
   end
 end
+
+-- each drum track is a machine of its own (id = its place among the drum tracks, 1 = the
+-- first): on / off at the end of the bar, from the page and from its row in the scaletta
+local mach = {}                 -- [id] = { want = -1 | 0 on | 1 off, target = measure }
 
 local function setDrums(v)
   for _, tr in ipairs(drums.tracks) do
@@ -207,6 +254,7 @@ local function setDrums(v)
   drums.mute   = v >= 0.5 and 1 or 0
   drums.want   = -1
   drums.target = nil
+  mach = {}
 end
 
 -- current measure index + how far we are into it (seconds)
@@ -227,12 +275,62 @@ local function toggleDrums()
   drums.target = m + 1
 end
 
+local function machMuted(id)
+  local tr = drums.tracks[id]
+  return tr and reaper.GetMediaTrackInfo_Value(tr, "B_MUTE") >= 0.5
+end
+local function machSet(id, v)                  -- v: 1 = off (muted), 0 = on
+  local tr = drums.tracks[id]
+  if not tr then return end
+  reaper.SetMediaTrackInfo_Value(tr, "B_MUTE", v)
+  mach[id] = nil
+  local all = true
+  for _, t in ipairs(drums.tracks) do if reaper.GetMediaTrackInfo_Value(t, "B_MUTE") < 0.5 then all = false end end
+  drums.mute = all and 1 or 0
+end
+-- mode: 0 off, 1 on, 2 switch (a second switch before the bar cancels)
+local function machOnOff(id, mode)
+  local tr = drums.tracks[id]
+  if not tr then return end
+  local m = mach[id]
+  if mode == 2 and m then mach[id] = nil return end
+  local want
+  if mode == 2 then want = machMuted(id) and 0 or 1 else want = (mode == 1) and 0 or 1 end
+  if (want == 1) == machMuted(id) then mach[id] = nil return end    -- already like that
+  if not isPlaying() then machSet(id, want) return end
+  local meas, into = measureAt(reaper.GetPlayPosition())
+  if into < DRUM_GRACE then machSet(id, want) return end            -- just after the bar line
+  mach[id] = { want = want, target = meas + 1 }
+end
+
+-- every drum track to v (1 = off, 0 = on), at the end of the bar: what "Ferma / Fai partire la
+-- drum" of the scaletta means, whatever each machine is doing now
+local function drumsTo(v)
+  if #drums.tracks == 0 then return end
+  local done = true
+  for _, tr in ipairs(drums.tracks) do
+    if (reaper.GetMediaTrackInfo_Value(tr, "B_MUTE") >= 0.5 and 1 or 0) ~= v then done = false end
+  end
+  if done then drums.want = -1; drums.target = nil; mach = {} return end
+  if not isPlaying() then setDrums(v) return end
+  local meas, into = measureAt(reaper.GetPlayPosition())
+  if into < DRUM_GRACE then setDrums(v) return end
+  drums.want, drums.target = v, meas + 1
+end
+
 local function runDrums()
+  if next(mach) then
+    local meas = isPlaying() and measureAt(reaper.GetPlayPosition()) or nil
+    for id, m in pairs(mach) do
+      if not meas or meas >= (m.target or meas) then machSet(id, m.want) end
+    end
+  end
   if drums.want < 0 then return end
   if not isPlaying() then setDrums(drums.want) return end
   local m = measureAt(reaper.GetPlayPosition())
   if m >= (drums.target or m) then setDrums(drums.want) end
 end
+
 
 ---------------------------------------------------------------- drum machine: pattern
 -- Settings from the iPad, kept by REAPER between sessions:
@@ -383,6 +481,129 @@ sendPattern = function(n, beat)
     string.char(0xF0, 0x00, 0x21, 0x1A, 0x02, 0x02, 0x35, 0x00, b, 0xF7))
   uno.route = "api"
   uno.last, uno.sent, uno.err = n, uno.sent + 1, ""
+end
+
+-- A drum machine's own pattern (its row in the scaletta, Suoni, "Vai adesso"):
+--  - a plug-in on the drum track with a parameter called "Pattern" (PASSO-16: P1..P8): the
+--    bridge sets it, the plug-in switches at the end of its loop
+--  - the first drum track without one = the UNO: SysEx, as the Generale pattern
+local machLast = {}     -- [id] = last pattern sent
+local machWrite = {}    -- [id] = { tr, fx, param, value }: the second write (see machPattern)
+local machCache = {}    -- [id] = { at, tr, fx, p }: the search, again every 2 s
+local function machParam(id)
+  local tr = drums.tracks[id]
+  if not tr or not reaper.TrackFX_GetCount then return nil end
+  local now = reaper.time_precise()
+  local c = machCache[id]
+  if c and c.tr == tr and now - c.at < 2 then
+    if c.fx then return tr, c.fx, c.p end
+    return nil
+  end
+  c = { at = now, tr = tr }
+  machCache[id] = c
+  for fx = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    for p = 0, reaper.TrackFX_GetNumParams(tr, fx) - 1 do
+      local _, name = reaper.TrackFX_GetParamName(tr, fx, p, "")
+      if name == "Pattern" then c.fx, c.p = fx, p; return tr, fx, p end
+    end
+  end
+  return nil
+end
+local function machPatCount(id)
+  if machParam(id) then return 8 end
+  if id == 1 and uno.dev >= 0 then return 100 end
+  return 0
+end
+local function machPattern(id, n)
+  local tr, fx, p = machParam(id)
+  if tr then
+    n = math.max(1, math.min(8, n))
+    local v = (n - 1) / 7
+    -- set another value first and this one right after (next run): the plug-in switches even if
+    -- the parameter was already on it (the knob or its page may have changed the pattern since)
+    reaper.TrackFX_SetParamNormalized(tr, fx, p, n == 1 and 1 / 7 or (n - 2) / 7)
+    machWrite[id] = { tr = tr, fx = fx, param = p, value = v }
+    machLast[id] = n
+  elseif id == 1 then
+    sendPattern(n)
+    machLast[id] = n
+  end
+end
+-- A drum machine's bank (PASSO-16: its "Banca" parameter, 0 = Interna, then its bank folders):
+-- the bridge sets it, PASSO-16 reads the bank in the background and puts it in at the end of its
+-- loop. The names come from the plug-in (the parameter's value shown as text).
+local BANK_STEPS = 63
+local bankCache = {}    -- [id] = { at, tr, fx, p }: the "Banca" parameter, again every 2 s
+local bankNames = {}    -- [id] = { at, list }: its banks, again every 3 s
+local function machBankParam(id)
+  local tr = drums.tracks[id]
+  if not tr or not reaper.TrackFX_GetCount then return nil end
+  local now = reaper.time_precise()
+  local c = bankCache[id]
+  if c and c.tr == tr and now - c.at < 2 then
+    if c.fx then return tr, c.fx, c.p end
+    return nil
+  end
+  c = { at = now, tr = tr }
+  bankCache[id] = c
+  for fx = 0, reaper.TrackFX_GetCount(tr) - 1 do
+    for p = 0, reaper.TrackFX_GetNumParams(tr, fx) - 1 do
+      local _, name = reaper.TrackFX_GetParamName(tr, fx, p, "")
+      if name == "Banca" then c.fx, c.p = fx, p; return tr, fx, p end
+    end
+  end
+  return nil
+end
+local function machBanks(id)
+  local tr, fx, p = machBankParam(id)
+  if not tr or not reaper.TrackFX_FormatParamValueNormalized then return nil end
+  local now = reaper.time_precise()
+  local c = bankNames[id]
+  if c and now - c.at < 3 then return c.list end
+  local list = {}
+  for i = 0, BANK_STEPS do
+    local ok, name = reaper.TrackFX_FormatParamValueNormalized(tr, fx, p, i / BANK_STEPS, "")
+    if not ok or name == "" or name == "\226\128\148" or name == "-" then break end   -- "—" = past the last one
+    list[#list + 1] = name
+  end
+  bankNames[id] = { at = now, list = list }
+  return list
+end
+local function machBankCur(id)
+  local tr, fx, p = machBankParam(id)
+  if not tr then return -1 end
+  return math.floor(reaper.TrackFX_GetParamNormalized(tr, fx, p) * BANK_STEPS + 0.5)
+end
+local function machBank(id, n)
+  local tr, fx, p = machBankParam(id)
+  if not tr then return end
+  n = math.max(0, math.min(BANK_STEPS, math.floor(n or 0)))
+  reaper.TrackFX_SetParamNormalized(tr, fx, p, n / BANK_STEPS)
+end
+
+local function runMachWrites()
+  for id, w in pairs(machWrite) do
+    reaper.TrackFX_SetParamNormalized(w.tr, w.fx, w.param, w.value)
+    machWrite[id] = nil
+  end
+end
+
+local function machinesJson()
+  local parts = {}
+  for id, tr in ipairs(drums.tracks) do
+    local _, n = reaper.GetSetMediaTrackInfo_String(tr, "P_NAME", "", false)
+    local m = mach[id]
+    local banks, bankJson = machBanks(id), ""
+    if banks then
+      local q = {}
+      for i, b in ipairs(banks) do q[i] = jsonStr(b) end
+      bankJson = string.format(',"banks":[%s],"bank":%d', table.concat(q, ","), machBankCur(id))
+    end
+    parts[#parts + 1] = string.format('{"id":%d,"name":%s,"mute":%d,"pend":%d,"gates":1,"pat":%d,"last":%d%s}', id,
+      jsonStr(n ~= "" and n or ("Drum " .. id)), machMuted(id) and 1 or 0, m and m.want or -1,
+      machPatCount(id), machLast[id] or 0, bankJson)
+  end
+  return "[" .. table.concat(parts, ",") .. "]"
 end
 
 local function requestResync()
@@ -1104,7 +1325,7 @@ end
 -- is done again (a new take starts over, see act 5 / 6 of the JSFX). What was booked in
 -- the JSFX for the next bar is cancelled; fades, filter and EQ already done stay as they are.
 local REDO = { [1] = true, [2] = true, [3] = true, [4] = true, [11] = true, [12] = true, [14] = true,
-               [15] = true, [16] = true, [17] = true, [18] = true, [19] = true }
+               [15] = true, [16] = true, [17] = true, [18] = true, [19] = true, [22] = true }
 local function rewindShow()
   if run.state ~= 1 or not show then return end
   local now = nowQN()
@@ -1120,7 +1341,7 @@ local function rewindShow()
     gateClear()
   end
   for i, e in ipairs(show.events) do
-    if e.bar >= cur and run.fired[i] and REDO[e.t] and not (e.t == 11 and e.v == 2) then
+    if e.bar >= cur and run.fired[i] and not e.gone and REDO[e.t] and not (e.t == 11 and e.v == 2) then
       run.fired[i] = nil
       run.redo[i] = true
       if run.clr then run.clr[i] = nil end
@@ -1213,7 +1434,9 @@ local function fireEvent(e)
   if e.t == 5 or e.t == 6 then
     local dir = (e.t == 5) and 1 or 0
     local half = math.max(1, math.min(128, e.v))
-    if e.s >= 0 then push(e.l, 21, sec + 8 * (half * 2 + dir))
+    if e.l == 0 then                                   -- Generale: every track, like the header fade
+      for _, l in ipairs(loopers) do push(l.id, 20, half * 2 + dir) end
+    elseif e.s >= 0 then push(e.l, 21, sec + 8 * (half * 2 + dir))
     else push(e.l, 20, half * 2 + dir) end
   elseif e.t >= 7 and e.t <= 10 then
     -- filter (7) / low mid high (8..10): v = value 0..200 + 256 * transition in quarter
@@ -1224,7 +1447,12 @@ local function fireEvent(e)
     local ids = {}
     if e.l == 0 then for _, l in ipairs(loopers) do ids[#ids + 1] = l.id end else ids[1] = e.l end
     for _, id in ipairs(ids) do
-      if q > 0 and looperVer(id) >= 12 then
+      if e.l == 0 and e.s < 0 and hasMaster(id) then
+        -- Generale = the master FX (the same as "Generale" of the FX mixer), on the beat
+        local dur4 = q > 0 and math.min(1023, math.floor(q / 4 * run.bar * 4 + 0.5)) or 0
+        local beat4 = math.floor(eventQN(e) * 4 + 0.5)
+        push(id, 32, 9 + 16 * (kind + 4 * (val + 256 * (dur4 + 1024 * beat4))))
+      elseif q > 0 and looperVer(id) >= 12 then
         local dur4 = math.min(1023, math.floor(q / 4 * run.bar * 4 + 0.5))
         local beat4 = math.floor(eventQN(e) * 4 + 0.5)
         push(id, 32, (e.s >= 0 and sec or 8) + 16 * (kind + 4 * (val + 256 * (dur4 + 1024 * beat4))))
@@ -1235,8 +1463,10 @@ local function fireEvent(e)
         if e.s >= 0 then push(id, 26, sec + 8 * (band + 3 * val)) else push(id, 24, band + 3 * val) end
       end
     end
-  elseif e.t == 11 then
-    if e.v == 2 or (e.v == 0) ~= (drums.mute == 1) then toggleDrums() end
+  elseif e.t == 11 and e.l == -1 then                 -- one machine (its row in the scaletta)
+    machOnOff(e.s, e.v == 2 and 2 or (e.v == 1 and 1 or 0))
+  elseif e.t == 11 then                                -- Generale: every drum machine
+    if e.v == 2 then toggleDrums() else drumsTo(e.v == 1 and 0 or 1) end
   elseif e.t == 12 then
     if e.v > 0 then setTempo(e.v / 100, eventQN(e)) end
   elseif e.t == 14 then
@@ -1259,6 +1489,9 @@ chaseTo = function(X, startQN)
   local sec = {}        -- "id:s" -> "play" | "pause" | "clear"
   local fx = {}         -- "id:s:t" -> event with the last value
   local drumOn, pattern, sound, bpm = nil, nil, nil, nil
+  local machOn = {}     -- [machine id] = true / false: the last on / off of its row before X
+  local machPat = {}    -- [machine id] = its last pattern before X
+  local machBnk = {}    -- [machine id] = its last bank before X
   local function ids(l) local t = {} if l == 0 then for _, x in ipairs(loopers) do t[#t + 1] = x.id end else t[1] = l end return t end
   local function setSec(l, s, v)
     for _, id in ipairs(ids(l)) do
@@ -1274,6 +1507,16 @@ chaseTo = function(X, startQN)
       elseif e.t == 15 or e.t == 6 then setSec(e.l, e.s, "pause")
       elseif e.t == 19 then setSec(e.l, e.s, "clear")
       elseif e.t >= 7 and e.t <= 10 then fx[e.l .. ":" .. e.s .. ":" .. e.t] = e
+      elseif e.t == 11 and e.l == -1 then
+        if e.v == 2 then
+          if machOn[e.s] == nil then machOn[e.s] = not machMuted(e.s) end
+          machOn[e.s] = not machOn[e.s]
+        else
+          machOn[e.s] = e.v == 1
+        end
+      elseif e.l == -1 and e.t == 16 then machPat[e.s] = e.v
+      elseif e.l == -1 and e.t == 22 then machBnk[e.s] = e.v
+      elseif e.l == -1 then                 -- other actions of a machine row: not in REAPER
       elseif e.t == 11 then
         if e.v == 2 then
           if drumOn == nil then drumOn = drums.mute == 0 end
@@ -1326,7 +1569,10 @@ chaseTo = function(X, startQN)
     fireEvent({ t = e.t, l = e.l, s = e.s, v = e.v % 256, bar = e.bar })   -- straight to the value
   end
   if drumOn ~= nil then setDrums(drumOn and 0 or 1) end
+  for id, on in pairs(machOn) do machSet(id, on and 0 or 1) end
   if pattern then sendPattern(pattern) end
+  for id, n in pairs(machPat) do machPattern(id, n) end
+  for id, n in pairs(machBnk) do machBank(id, n) end
   if sound then loadSound(sound) end
   if bpm then setTempo(bpm, startQN) end
 end
@@ -1353,6 +1599,64 @@ local function bookStacco(e, at)
   run.nstk = (run.nstk or 0) + 1
 end
 
+-- "Vai alla scaletta N" (Generale row, t 21, v = slot): on its bar the scaletta in that slot starts
+-- from its bar 1, the transport keeps going. Two steps:
+--  1. 1¼ bars before: the new events are added after the old ones (moved to that bar), so the
+--     first ones can be booked a bar ahead as usual; the old events from that bar on are dropped
+--  2. on the bar: it becomes the new scaletta (bars from 1 again, the editor gets it)
+local function readShowSlot(slot)
+  local f = io.open(showPath(slot), "r")
+  if not f then return nil end
+  local sh = parseShow(f:read("*l") or "")
+  f:close()
+  return sh
+end
+local function runGoto(now)
+  if run.jump then                                   -- step 2
+    local j = run.jump
+    if now < run.start + run.paused + j.shift * run.bar then return end   -- its bar (a wait may have moved it)
+    local map, events = {}, {}
+    for i, e in ipairs(show.events) do
+      if e.nx then
+        events[#events + 1] = { bar = e.bar - j.shift, t = e.t, l = e.l, s = e.s, v = e.v }
+        map[i] = #events
+      end
+    end
+    local function remap(t)
+      if not t then return t end
+      local out = {}
+      for i, v in pairs(t) do if map[i] then out[map[i]] = v end end
+      return out
+    end
+    run.fired, run.newTake, run.redo, run.clr = remap(run.fired), remap(run.newTake), remap(run.redo), remap(run.clr)
+    for key, i in pairs(run.booked) do run.booked[key] = map[i] end
+    run.start = run.start + j.shift * run.bar
+    run.from, run.jump = 1, nil
+    show = { name = j.name, bars = j.bars, tempo = j.tempo, events = events }
+    reaper.SetExtState(EXT, "showdata", serializeShow(show), false)
+    return
+  end
+  for i, e in ipairs(show.events) do                 -- step 1
+    if e.t == 21 and e.l == 0 and not run.fired[i] then
+      local at = eventQN(e)
+      if now < at - run.bar * 1.25 then return end
+      run.fired[i] = true
+      local nxt = readShowSlot(e.v)
+      if not nxt then return end                     -- an empty slot: nothing happens
+      for k, x in ipairs(show.events) do
+        if x.bar >= e.bar and not run.fired[k] then run.fired[k] = true; x.gone = true end
+      end
+      local shift = e.bar - 1
+      for _, x in ipairs(nxt.events) do
+        show.events[#show.events + 1] = { bar = x.bar + shift, t = x.t, l = x.l, s = x.s, v = x.v, nx = true }
+      end
+      run.jump = { shift = shift, name = nxt.name, bars = nxt.bars, tempo = nxt.tempo }
+      if nxt.tempo and nxt.tempo > 0 then setTempo(nxt.tempo, at) end
+      return
+    end
+  end
+end
+
 local function runShow()
   if run.state == 0 or not show then return end
   if not isPlaying() then return end        -- transport stopped: the show waits
@@ -1360,6 +1664,7 @@ local function runShow()
 
   -- a hold point freezes everything until the user presses Continua
   if run.state == 2 then return end
+  runGoto(now)
 
   -- la prenotazione ha fatto effetto? se no, si manda il comando normale
   for k = #run.check, 1, -1 do
@@ -1381,7 +1686,22 @@ local function runShow()
     if holdBar and e.bar > holdBar then break end
     if not run.fired[i] then
       local at = eventQN(e)
-      if e.t == 13 then                     -- wait
+      if e.t == 21 then                     -- "vai alla scaletta": runGoto
+      elseif e.l == -1 and e.t == 22 then   -- a machine's bank: PASSO-16 reads it and puts it in at
+        -- the end of its loop, so during the bar before (a quarter of a bar in, to be in that loop)
+        if now >= at - run.bar * 0.75 then run.fired[i] = true; machBank(e.s, e.v) end
+      elseif e.l == -1 and e.t ~= 11 and e.t ~= 16 then   -- a machine row: in REAPER on / off, pattern, bank
+        run.fired[i] = true
+      elseif e.l == -1 and e.t == 16 then   -- a machine's pattern
+        if machParam(e.s) then              -- a plug-in: it switches at the end of its loop, so half a bar before
+          if now >= at - run.bar * 0.5 then run.fired[i] = true; machPattern(e.s, e.v) end
+        elseif e.s == 1 then                -- the UNO: as the Generale pattern
+          local leadQN = unoSetting("uno_lead", 0) * 0.5
+          if now >= at - leadQN then run.fired[i] = true; machPattern(1, e.v) end
+        else
+          run.fired[i] = true
+        end
+      elseif e.t == 13 then                 -- wait
         if now >= at then
           run.fired[i] = true
           run.state = 2
@@ -1621,6 +1941,26 @@ local function handle(target, code, arg)
     if isPlaying() then reaper.OnStopButton() else playFromBar() end
     return
   end
+  if code == 263 or code == 264 then           -- volume: arg = gain * 10000
+    local g = math.max(0, math.min(4, arg / 10000))
+    local tr
+    if code == 264 then tr = drums.tracks[target]          -- a drum machine track (1, 2, ...)
+    elseif target == 0 then tr = reaper.GetMasterTrack(0)   -- Generale = the master
+    else tr = looperTrack(target) end
+    if okTrack(tr) then reaper.SetMediaTrackInfo_Value(tr, "D_VOL", g) end
+    return
+  end
+  if code == 265 then                          -- mute of an instrument track: arg 0 / 1
+    local tr = looperTrack(target)
+    if tr then reaper.SetMediaTrackInfo_Value(tr, "B_MUTE", arg > 0 and 1 or 0) end
+    return
+  end
+  if code == 232 then machOnOff(arg % 64, math.floor(arg / 64)) return end
+  if code == 234 then machPattern(arg % 64, math.floor(arg / 64)) return end  -- a machine's pattern: id + 64 * pattern  -- a machine: id + 64 * (0 off, 1 on, 2 switch)
+  if code == 239 then machBank(arg % 64, math.floor(arg / 64)) return end      -- a machine's bank: id + 64 * bank (0 = Interna)
+  if code == 260 then masterSet(0, arg) return end                       -- master filter 0..200
+  if code == 261 then masterSet(1 + arg % 3, math.floor(arg / 3)) return end -- master EQ band + 3*gain
+  if code == 262 then for _, l in ipairs(loopers) do push(l.id, 27, 10) end return end  -- master open
   if code == 200 then startJob("save", arg) return end
   if code == 201 then startJob("load", arg) return end
   if code == 202 then toggleDrums() return end       -- drum machine: mute / unmute at the bar
@@ -1747,6 +2087,13 @@ local function buildState(now)
       jsonStr(job.msg or ""), jsonStr(job.err or ""))
   end
 
+  -- the master FX as the first looper holds it (they all hold the same)
+  local gfx = { 0, 1, 1, 1 }
+  local first = loopers[1]
+  if first and hasMaster(first.id) then
+    local gb = first.id * 1024
+    gfx = { reaper.gmem_read(gb + 170), reaper.gmem_read(gb + 171), reaper.gmem_read(gb + 172), reaper.gmem_read(gb + 173) }
+  end
   local syncJson = string.format('{"bar":%d,"auto":%d,"len":%d,"x":%d,"n":%d,"miss":%d,"out":%d}',
     sync.bar, syncSetting("drum_sync_auto", 0), syncSetting("drum_patlen", 1), sync.xruns, sync.n, sync.miss,
     midiOutOk() and 1 or 0)
@@ -1759,10 +2106,10 @@ local function buildState(now)
 
   return string.format(
     '{"t":%d,"proto":%d,"sess":%s,"ack":%d,"playing":%s,"tempo":%s,"loopers":[%s],"mem":[%s],' ..
-    '"job":%s,"drums":%s,"synth":%s,"show":%s,"improv":%s}',
+    '"job":%s,"drums":%s,"synth":%s,"show":%s,"improv":%s,"gfx":{"fil":%s,"lo":%s,"mid":%s,"hi":%s},"vol":%s,"machines":%s}',
     tick, PROTO, jsonStr(lastSess), lastSeq, isPlaying() and "true" or "false",
     num(reaper.Master_GetTempo()), table.concat(out, ","), table.concat(mem, ","), jobJson, drumsJson, synthJson(),
-    showState(), improvState())
+    showState(), improvState(), num(gfx[1]), num(gfx[2]), num(gfx[3]), num(gfx[4]), volState(), machinesJson())
 end
 
 ---------------------------------------------------------------- main loop
@@ -1783,6 +2130,7 @@ local function step()
   readCommands()
   runTempo()
   runDrums()
+  runMachWrites()
   runSync()
   runShow()
   runImprov()

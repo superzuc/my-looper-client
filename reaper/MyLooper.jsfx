@@ -39,6 +39,10 @@ desc:GL-8 Giro Looper 8 - 8-section tempo-synced looper, controlled from iPad
 //   +16+s*12: state, pending, has content, level, pos (0..1), beats, secs,
 //             volume (0..2), pan (-1..1), mute, cue                      (s = 0..7)
 //   +512: command write index (bridge)   +520+k*4: code, arg   (ring of 64)
+// Master FX ("Generale" of the FX mixer and of the scaletta): a filter + 3 band kill
+// after the looper filter, on the main bus. The bridge sends the same commands to every
+// instance (32 with t = 9, 27 with 10), so they all hold the same values and run the same
+// transitions on the beat. Reported in +170..173 (filter, low, mid, high), +174 = 1.
 // Commands (arg = s + 8*value where a value is needed):
 //   1 tap(s, late_ms) 2 hold/rec(s) 3 play all 4 stop all 5 mode(a)
 //   6 halve rec length 7 double rec length 8 clear all 9 clear section(s)
@@ -54,7 +58,7 @@ desc:GL-8 Giro Looper 8 - 8-section tempo-synced looper, controlled from iPad
 //   22 tap now(s): play / pause right away, ignoring the bar (double tap)
 //   23 looper filter(0..200, 100 = off)   24 looper EQ(band + 3*gain, gain 0..200)
 //   25 section filter(s + 8*(0..200))     26 section EQ(s + 8*(band + 3*gain))
-//   27 reset filter+EQ (0 = looper, 1+s = section, 9 = everything)
+//   27 reset filter+EQ (0 = looper, 1+s = section, 9 = everything with the master, 10 = master)
 //   28 book an action for an exact beat (scaletta):
 //      s + 8*act + 64*(beat*2), act 1 = pause, 2 = play, 3 = rec, 4 = silent rec,
 //      5 / 6 = rec / silent rec AGAIN (the scaletta went back): the take starts over
@@ -69,7 +73,7 @@ desc:GL-8 Giro Looper 8 - 8-section tempo-synced looper, controlled from iPad
 //      (the rec lasts from its bar to the play / pause after it, whatever the rec
 //      length of the looper says). 0 = none. Cleared by the booking cancel (28 act 0).
 //   32 filter / EQ transition (scaletta): arg = t + 16*(kind + 4*(val + 256*(dur*4 + 1024*beat*4)))
-//      t = section 0..7 or 8 = looper bus, kind 0 filter 1 low 2 mid 3 high, val 0..200
+//      t = section 0..7, 8 = looper bus, 9 = master FX, kind 0 filter 1 low 2 mid 3 high, val 0..200
 //      (as in 23..26), from beat for dur quarter notes. Moving that knob by hand stops it.
 //   30 set the length of a section: s + 8*(beats*2)
 //   late_ms = how long the UI held the tap back (to tell it from a double tap):
@@ -174,14 +178,15 @@ SPHB = SECMEM + 384;
 // stacchi (command 31): two windows per section, [s] and [s + 8], in quarter notes
 STKA = SECMEM + 392;  // where the silence starts
 STKB = SECMEM + 408;  // where it ends (0 = free)
-// filter / EQ transitions (command 32): slot = target*4 + kind, target 0..7 sections, 8 looper
+// filter / EQ transitions (command 32): slot = target*4 + kind, target 0..7 sections, 8 looper,
+// 9 master
 RST = SECMEM + 424;   // 0 off, 1 waiting for its beat, 2 running
-RFROM = SECMEM + 460; // value when it started (0..200)
-RTO = SECMEM + 496;   // where it goes
-RB0 = SECMEM + 532;   // from this beat
-RB1 = SECMEM + 568;   // to this beat
-TAKEB = SECMEM + 604; // length (beats) of the booked take, 0 = the rec length of the looper
-SECEND = SECMEM + 612;
+RFROM = SECMEM + 464; // value when it started (0..200)
+RTO = SECMEM + 504;   // where it goes
+RB0 = SECMEM + 544;   // from this beat
+RB1 = SECMEM + 584;   // to this beat
+TAKEB = SECMEM + 624; // length (beats) of the booked take, 0 = the rec length of the looper
+SECEND = SECMEM + 632;
 XF = 18432;           // gmem audio transfer area
 
 ext_noinit == 0 ? (
@@ -195,6 +200,8 @@ ext_noinit == 0 ? (
   fd_on = 0; fd_bars = 0; fd_g = 1; fd_tgt = 1; fd_step = 0; fd_b0 = 0; fd_b1 = 0;
   lfil = 0; leql = 1; leqm = 1; leqh = 1; lfxon = 0;
   lfilc = 0; leqlc = 1; leqmc = 1; leqhc = 1; lfc = 0; lfmode = 0;
+  gfil = 0; geql = 1; geqm = 1; geqh = 1; gfxon = 0;
+  gfilc = 0; geqlc = 1; geqmc = 1; geqhc = 1; gfc = 0; gfmode = 0;
   pos = 0; pr_w = 0; len = 0;
   ridx = 0; last_id = -1;
   ui_cmd = 0; ui_arg = 0;
@@ -597,12 +604,21 @@ function set_looper_eq(band, v) local(g)
   band == 0 ? leql = g : band == 1 ? leqm = g : leqh = g;
 );
 function fx_reset_sec(s) ( SFIL[s] = 0; SEQL[s] = 1; SEQM[s] = 1; SEQH[s] = 1; );
+function set_master_filter(v) ( gfil = max(-1, min(1, (v - 100) / 100)); );
+function set_master_eq(band, v) local(g)
+(
+  g = max(0, min(2, v / 100));
+  band == 0 ? geql = g : band == 1 ? geqm = g : geqh = g;
+);
+function fx_reset_master() ( gfil = 0; geql = 1; geqm = 1; geqh = 1; );
 
 // transitions: read / write a knob in its 0..200 units
 function fx_get(i) local(t, k)
 (
   t = floor(i / 4); k = i % 4;
-  t >= 8 ? (
+  t >= 9 ? (
+    k == 0 ? gfil * 100 + 100 : k == 1 ? geql * 100 : k == 2 ? geqm * 100 : geqh * 100;
+  ) : t >= 8 ? (
     k == 0 ? lfil * 100 + 100 : k == 1 ? leql * 100 : k == 2 ? leqm * 100 : leqh * 100;
   ) : (
     k == 0 ? SFIL[t] * 100 + 100 : k == 1 ? SEQL[t] * 100 : k == 2 ? SEQM[t] * 100 : SEQH[t] * 100;
@@ -611,6 +627,7 @@ function fx_get(i) local(t, k)
 function fx_set(i, v) local(t, k)
 (
   t = floor(i / 4); k = i % 4;
+  t >= 9 ? ( k == 0 ? set_master_filter(v) : set_master_eq(k - 1, v); ) :
   t >= 8 ? ( k == 0 ? set_looper_filter(v) : set_looper_eq(k - 1, v); ) :
            ( k == 0 ? set_sec_filter(t, v) : set_sec_eq(t, k - 1, v); );
 );
@@ -620,7 +637,7 @@ function fx_ramp(raw) local(t, v, k, val, d, b, i)
   k = v % 4; v = floor(v / 4);
   val = v % 256; v = floor(v / 256);
   d = (v % 1024) / 4; b = floor(v / 1024) / 4;
-  t = min(t, 8);
+  t = min(t, 9);
   i = t * 4 + k;
   d <= 0 ? ( RST[i] = 0; fx_set(i, val); ) : (
     RTO[i] = val; RB0[i] = b; RB1[i] = b + d; RST[i] = 1; rmp_on = 1;
@@ -630,7 +647,8 @@ function ramp_stop(i) ( RST[i] = 0; );
 function fx_reset(a) local(s)
 (
   a == 0 ? ( lfil = 0; leql = 1; leqm = 1; leqh = 1; ) :
-  a == 9 ? ( lfil = 0; leql = 1; leqm = 1; leqh = 1; s = 0; loop(NSEC, fx_reset_sec(s); s += 1; ); ) :
+  a == 9 ? ( lfil = 0; leql = 1; leqm = 1; leqh = 1; s = 0; loop(NSEC, fx_reset_sec(s); s += 1; ); fx_reset_master(); ) :
+  a == 10 ? fx_reset_master() :
   fx_reset_sec(a - 1);
 );
 
@@ -799,7 +817,7 @@ function handle(c, raw) local(a, v)
   c == 24 ? ( ramp_stop(33 + a % 3); set_looper_eq(a % 3, floor(a / 3)); ) :
   c == 25 ? ( ramp_stop(a * 4); set_sec_filter(a, v); ) :
   c == 26 ? ( ramp_stop(a * 4 + 1 + v % 3); set_sec_eq(a, v % 3, floor(v / 3)); ) :
-  c == 27 ? ( memset(RST, 0, 36); fx_reset(raw); ) :
+  c == 27 ? ( raw == 10 ? memset(RST + 36, 0, 4) : memset(RST, 0, raw == 9 ? 40 : 36); fx_reset(raw); ) :
   c == 32 ? fx_ramp(raw) :
   c == 33 ? ( TAKEB[a] = v / 2; ) :
   c == 28 ? sched_sec(a, v % 8, floor(v / 8) / 2) :
@@ -1004,7 +1022,7 @@ loop(NSEC,
 rmp_on ? (
   rmp_on = 0;
   ri = 0;
-  loop(36,
+  loop(40,
     RST[ri] ? (
       !running ? ( fx_set(ri, RTO[ri]); RST[ri] = 0; ) :
       beat_position >= RB0[ri] ? (
@@ -1052,6 +1070,20 @@ lfxon ? (
   lfmode = lfilc < -0.001 ? -1 : (lfilc > 0.001 ? 1 : 0);
   lfmode ? lfc = fx_coef(lfilc);
 );
+// master FX (commands 32 t = 9 / 27 10, see the header)
+gfilc += (gfil - gfilc) * 0.3;
+geqlc += (geql - geqlc) * 0.3;
+geqmc += (geqm - geqmc) * 0.3;
+geqhc += (geqh - geqhc) * 0.3;
+abs(gfilc - gfil) < 0.0005 ? gfilc = gfil;
+abs(geqlc - geql) < 0.0005 ? geqlc = geql;
+abs(geqmc - geqm) < 0.0005 ? geqmc = geqm;
+abs(geqhc - geqh) < 0.0005 ? geqhc = geqh;
+gfxon = gfilc != 0 || geqlc != 1 || geqmc != 1 || geqhc != 1;
+gfxon ? (
+  gfmode = gfilc < -0.001 ? -1 : (gfilc > 0.001 ? 1 : 0);
+  gfmode ? gfc = fx_coef(gfilc);
+);
 looper_id >= 1 ? (
   gmem[GB + 14] = fd_g;
   gmem[GB + 15] = fd_on ? fd_bars : 0;
@@ -1060,6 +1092,11 @@ looper_id >= 1 ? (
   gmem[GB + 114] = leqm;
   gmem[GB + 115] = leqh;
   gmem[GB + 116] = fd_on;
+  gmem[GB + 170] = gfil;
+  gmem[GB + 171] = geql;
+  gmem[GB + 172] = geqm;
+  gmem[GB + 173] = geqh;
+  gmem[GB + 174] = 1;                    // this JSFX has the master FX
   s = 0;
   loop(NSEC,
     k = GB + 120 + s * 6;
@@ -1141,6 +1178,11 @@ PRR[pr_w] = inR;
 lfxon ? (
   oL = fx_run(oL, 16, lfmode, lfc, leqlc, leqmc, leqhc);
   oR = fx_run(oR, 17, lfmode, lfc, leqlc, leqmc, leqhc);
+);
+// then the master FX ("Generale"): states 18 / 19
+gfxon ? (
+  oL = fx_run(oL, 18, gfmode, gfc, geqlc, geqmc, geqhc);
+  oR = fx_run(oR, 19, gfmode, gfc, geqlc, geqmc, geqhc);
 );
 
 // fade: ramps to the block's target, so the curve is smooth sample by sample

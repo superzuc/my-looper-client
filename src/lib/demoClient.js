@@ -1,6 +1,6 @@
 // Offline simulator with the same interface as ReaperClient (open the app with ?demo).
 // It mimics the JSFX logic: quantized commands wait for the end of the loop.
-import { CMD, EV, ST, PEND, evKey, parseShow, serializeShow } from './protocol';
+import { CMD, EV, MACHINE_ROW, ST, PEND, evKey, machineArg, parseShow, serializeShow } from './protocol';
 
 const GRACE_S = 0.15;
 
@@ -56,6 +56,9 @@ export class DemoClient {
       list: [{ id: 1, name: 'Piano Granular (Opia)' }, { id: 2, name: 'Granular Choir (Astral Forms)' }],
     };
     this.uno = { dev: 4, name: 'UNO Drum', last: 0, sent: 0, err: '', ofs: 0, lead: 0, api: 1 };
+    this.gfx = { fil: 0, lo: 1, mid: 1, hi: 1 };   // master FX (REAPER bridge 260..262)
+    this.vol = { m: 1, t: {}, d: [1, 1] };
+    this.mach = [{ mute: 0, pend: -1, pat: 100, last: 0 }, { mute: 0, pend: -1, pat: 8, last: 0, banks: ['Interna', 'Elettronica', 'Jazz kit', 'Rock'], bank: 0 }];   // each drum track on / off (REAPER bridge 232)          // track faders (REAPER bridge 263..265)
     this.drumTarget = 0;
     // scaletta
     this.showText = '';
@@ -117,7 +120,7 @@ export class DemoClient {
     const bar = Math.floor((tSec - r.start - r.paused) / this.barSec()) + 1;
     r.bar = Math.max(1, bar);
     this.show.events.forEach((e, i) => {
-      if (r.fired[i]) return;
+      if (this.run !== r || r.fired[i]) return;   // after "vai alla scaletta" the old one stops here
       const at = r.start + r.paused + (e.bar - 1) * this.barSec();
       if (tSec < at) return;
       r.fired[i] = true;
@@ -127,6 +130,30 @@ export class DemoClient {
         r.holdAt = at;
         return;
       }
+      if (e.l === MACHINE_ROW && e.t === EV.PATTERN) {
+        this.send(0, CMD.MACHINE_PATTERN, machineArg(e.s, e.v));
+        return;
+      }
+      if (e.l === MACHINE_ROW && e.t === EV.BANK) {
+        this.send(0, CMD.MACHINE_BANK, machineArg(e.s, e.v));
+        return;
+      }
+      if (e.l === MACHINE_ROW && e.t === EV.DRUMS) {
+        this.send(0, CMD.MACHINE_ONOFF, machineArg(e.s, e.v === 2 ? 2 : e.v ? 1 : 0));
+        return;
+      }
+      if (e.t === EV.GOTO) {
+        // the scaletta of that memory from its bar 1, on this bar (as the bridge)
+        const txt = (this.savedShows || {})[e.v];
+        const next = txt && parseShow(txt);
+        if (next) {
+          this.show = next;
+          this.showData = txt;
+          this.run = { st: 1, bar: 1, start: at, paused: 0, fired: {} };
+        }
+        return;
+      }
+
       if (e.t === EV.PATTERN) {
         this.uno.last = e.v;
         this.uno.sent += 1;
@@ -153,6 +180,12 @@ export class DemoClient {
         // the demo jumps straight to the value (the real JSFX does the transition)
         const val = e.v % 256;
         const sec = e.s >= 0 ? e.s : 0;
+        // Generale = the master FX (as in REAPER)
+        if (e.l === 0 && e.s < 0) {
+          if (e.t === EV.FILTER) this.send(0, CMD.GFX_FILTER, val);
+          else this.send(0, CMD.GFX_EQ, e.t - EV.EQ_LO + 3 * val);
+          return;
+        }
         const ids = e.l === 0 ? this.loopers.map((x) => x.id) : [e.l];
         ids.forEach((id) => {
           if (e.t === EV.FILTER) {
@@ -169,6 +202,10 @@ export class DemoClient {
       if (e.t === EV.SYNTH) {
         const x = this.synth.list.find((y) => y.id === e.v);
         if (x) this.synth.cur = x.name;
+        return;
+      }
+      if (e.l === 0 && (e.t === EV.FADE_IN || e.t === EV.FADE_OUT)) {
+        this.send(0, CMD.FADE, e.v * 2 + (e.t === EV.FADE_IN ? 1 : 0));   // Generale: every track
         return;
       }
       const l = this.loopers.find((x) => x.id === e.l);
@@ -331,6 +368,13 @@ export class DemoClient {
       },
       drums: { ...this.drums, sync: { ...this.drums.sync }, uno: { ...this.uno } },
       synth: { ...this.synth, list: [...this.synth.list] },
+      gfx: { ...this.gfx },
+      machines: this.mach.map((m, i) => ({ id: i + 1, name: `drummachine${i + 1}`, mute: m.mute, pend: m.pend, gates: 1, pat: m.pat, last: m.last, ...(m.banks ? { banks: m.banks, bank: m.bank } : {}) })),
+      vol: {
+        m: this.vol.m,
+        l: this.loopers.map((l) => ({ id: l.id, g: this.vol.t[l.id]?.g ?? 1, m: this.vol.t[l.id]?.m ?? 0 })),
+        d: this.vol.d.map((g, i) => ({ i: i + 1, name: `drummachine${i + 1}`, g })),
+      },
       job: this.job && { kind: this.job.kind, slot: this.job.slot, p: this.job.p, done: this.job.done, msg: this.job.msg, err: '' },
       playing: this.playing,
       tempo: this.tempo,
@@ -539,6 +583,36 @@ export class DemoClient {
         this.run.st = 1;
       }
       return;
+    }
+    if (code === CMD.MACHINE_BANK) {
+      const m = this.mach[(arg % 64) - 1];
+      const b = Math.floor(arg / 64);
+      if (m && m.banks && b < m.banks.length) m.bank = b;
+      return;
+    }
+    if (code === CMD.MACHINE_PATTERN) {
+      const m = this.mach[(arg % 64) - 1];
+      if (m && m.pat) m.last = Math.floor(arg / 64);
+      return;
+    }
+    if (code === CMD.MACHINE_ONOFF) {
+      const m = this.mach[(arg % 64) - 1];
+      const v = Math.floor(arg / 64);
+      if (m) m.mute = v === 2 ? (m.mute ? 0 : 1) : v === 1 ? 0 : 1;   // the demo switches right away
+      return;
+    }
+    if (code === CMD.VOL) {
+      if (target === 0) this.vol.m = arg / 10000;
+      else this.vol.t[target] = { ...(this.vol.t[target] || { m: 0 }), g: arg / 10000 };
+      return;
+    }
+    if (code === CMD.VOL_DRUM) { this.vol.d[target - 1] = arg / 10000; return; }
+    if (code === CMD.TRACK_MUTE) { this.vol.t[target] = { g: 1, ...(this.vol.t[target] || {}), m: arg ? 1 : 0 }; return; }
+    if (code === CMD.GFX_FILTER) { this.gfx.fil = (arg - 100) / 100; return; }
+    if (code === CMD.GFX_EQ) { this.gfx[['lo', 'mid', 'hi'][arg % 3]] = Math.floor(arg / 3) / 100; return; }
+    if (code === CMD.GFX_RESET || (code === CMD.FX_RESET && arg === 9 && target === 0)) {
+      this.gfx = { fil: 0, lo: 1, mid: 1, hi: 1 };
+      if (code === CMD.GFX_RESET) return;
     }
     if (code === CMD.SAVE || code === CMD.LOAD) {
       if (this.job && !this.job.done) return;
